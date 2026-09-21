@@ -2,6 +2,21 @@
 
 PostgreSQL database backups for the calendar application. This repository stores versioned database dumps used for backup and restore of the calendar app's data.
 
+## Backup
+
+```bash
+./run-backup.py <server> [port] [version]
+```
+
+Each run produces:
+
+- a `pg_dump -F t` archive of `calendar_db` (committed naming convention below), copied to `raspi:/home/pi/downloads/calendar-db-bkp/`
+- a per-table CSV export (`SELECT *`) of every table in schema `public`, discovered at run time so new columns and tables are picked up automatically; used to eyeball sizes in the log and then deleted
+- `calendar-db-backup-<date>.log`
+
+The script overrides `PGPASSFILE` to `~/.pgpass`, so credentials must live there even if
+`PGPASSFILE` points elsewhere in your environment.
+
 ## Backup File Format
 
 Files follow the naming convention:
@@ -10,15 +25,39 @@ Files follow the naming convention:
 calendar_db-v<postgres_version>-<date>[-<sequence>].tar
 ```
 
-Example: `calendar_db-v18.3-2026-04-06.tar`
+Example: `calendar_db-v18.4-2026-09-20.tar`
 
 ## Restore
 
 To restore a backup into a running PostgreSQL instance:
 
 ```bash
-pg_restore -U <user> -d <database> calendar_db-v18.3-<date>.tar
+pg_restore -U <user> -d <database> calendar_db-v18.4-<date>.tar
 ```
+
+## Schema
+
+`calendar_fresh_db-create.sql` is the schema-only DDL, kept in sync with the dump that
+`run-backup.py` produces. Apply it to an existing, empty database:
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -U henninb -d calendar_fresh_db -f calendar_fresh_db-create.sql
+```
+
+`-X` matters: `~/.psqlrc` sets `AUTOCOMMIT off`, and without it psql reports every
+statement as succeeding and then rolls the whole script back at exit, leaving an empty
+database. The file also wraps itself in `BEGIN`/`COMMIT` so it is safe either way.
+
+After a schema change, re-sync this file against the newest backup:
+
+```bash
+pg_restore -s -f /tmp/actual-schema.sql calendar_db-v18.4-<date>.tar
+# then diff /tmp/actual-schema.sql against calendar_fresh_db-create.sql
+```
+
+When the schema changes, update `calendar_fresh_db-create.sql` by hand; nothing checks it
+against the database automatically. `run-backup.py` needs no change, since it discovers
+tables and columns at run time.
 
 ## Related Projects
 
