@@ -59,6 +59,23 @@ When the schema changes, update `calendar_fresh_db-create.sql` by hand; nothing 
 against the database automatically. `run-backup.py` needs no change, since it discovers
 tables and columns at run time.
 
+## Validating a backup
+
+```bash
+./validate-backup.py calendar_db-v18.4-2026-09-20.tar             # newest older backup alongside is the comparison
+./validate-backup.py calendar_db-v18.4-2026-09-20.tar --live <server>   # also compare row counts with the running database
+```
+
+It reads the archive with `pg_restore` only (no database, password or temp database needed) and checks:
+
+- the tar is complete and `pg_restore` can read every section (a truncated backup fails fast)
+- the schema inside the backup matches `calendar_fresh_db-create.sql`
+- every table has a data section, and no table has gone empty or shrunk more than `--max-drop` (default 10%, tables under `--min-rows` = 100 are only checked for emptying) compared with the previous backup
+- with `--live`, row counts against the running database (small differences are warnings, since data changes after a backup)
+
+Exit status is 0 on pass (warnings allowed), 1 on failure, 2 on a usage or environment problem.
+Validation failing on schema means `calendar_fresh_db-create.sql` or the backup is out of date; regenerate the schema file (see above).
+
 ## Related Projects
 
 - [calendar-app](../calendar-app) — Frontend calendar application
