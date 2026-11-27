@@ -3,13 +3,13 @@
 import argparse
 import logging
 import os
-import re
-import shlex
 import shutil
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
+
+import pgtools
 
 DB_NAME = "calendar_db"
 DEFAULT_PORT = 5432
@@ -17,12 +17,10 @@ DEFAULT_VERSION = "v19.0"
 USERNAME = "henninb"
 REMOTE_DEST = "raspi:/home/pi/downloads/calendar-db-bkp/"
 
-# pg_dump command. pg_dump refuses servers newer than itself, so when the local
-# pg_dump is older than the server (and PG_DUMP is not set), select_pg_dump()
-# switches to CONTAINER_PG_DUMP, which runs pg_dump from the postgres image.
-# Set PG_DUMP to force a specific command.
-PG_DUMP: list[str] = shlex.split(os.environ.get("PG_DUMP", "pg_dump"))
-CONTAINER_PG_DUMP = Path(__file__).resolve().parent / "pg_dump-container.sh"
+# pg_dump command, chosen by select_pg_dump() once the server version is known:
+# the local pg_dump, or pg-container.sh when the local one is older than the
+# server (see pgtools.py; PG_DUMP forces a specific command).
+PG_DUMP: list[str] = ["pg_dump"]
 
 
 
@@ -37,7 +35,8 @@ def setup_logging(log_file: Path) -> logging.Logger:
 
 
 def check_dependencies(logger: logging.Logger) -> None:
-    missing = [cmd for cmd in ("psql", PG_DUMP[0], "scp") if not shutil.which(cmd)]
+    # pg_dump is checked by select_pg_dump(), which can fall back to the container.
+    missing = [cmd for cmd in ("psql", "scp") if not shutil.which(cmd)]
     if missing:
         logger.error(f"Missing required tools: {', '.join(missing)}")
         sys.exit(2)
@@ -74,59 +73,14 @@ def test_db_connection(server: str, port: int, logger: logging.Logger) -> None:
     logger.info("Database connectivity test passed")
 
 
-def pg_dump_major(cmd: list[str]) -> int | None:
-    """Major version of the pg_dump that cmd runs, or None if it cannot be determined."""
-    try:
-        result = subprocess.run([*cmd, "--version"], capture_output=True, text=True)
-    except OSError:
-        return None
-    match = re.search(r"\)\s*(\d+)", result.stdout)
-    return int(match.group(1)) if result.returncode == 0 and match else None
-
-
 def select_pg_dump(server: str, port: int, logger: logging.Logger) -> None:
-    """Make sure PG_DUMP is at least the server's major version.
-
-    Falls back to CONTAINER_PG_DUMP when the local pg_dump is too old and
-    PG_DUMP was not set explicitly.
-    """
+    """Point PG_DUMP at a pg_dump at least as new as the server (see pgtools)."""
     global PG_DUMP
-    result = subprocess.run(
-        ["psql", "-X", "-h", server, "-p", str(port), "-U", USERNAME, "-d", DB_NAME, "-tA", "-c",
-         "SHOW server_version_num"],
-        capture_output=True,
-        text=True,
-    )
     try:
-        server_major = int(result.stdout.strip()) // 10000
-    except ValueError:
-        logger.error(f"Cannot determine server version: {result.stderr.strip()}")
+        PG_DUMP = pgtools.pg_dump_for(pgtools.server_major(server, port, USERNAME, DB_NAME), logger)
+    except pgtools.ToolError as exc:
+        logger.error(str(exc))
         sys.exit(2)
-
-    local_major = pg_dump_major(PG_DUMP)
-    if local_major is not None and local_major >= server_major:
-        logger.info(f"pg_dump {local_major} matches server {server_major}: using {' '.join(PG_DUMP)}")
-        return
-
-    if "PG_DUMP" in os.environ:
-        logger.error(f"PG_DUMP={os.environ['PG_DUMP']} is pg_dump {local_major}, older than server {server_major}")
-        sys.exit(2)
-    if not CONTAINER_PG_DUMP.is_file() or not shutil.which("podman"):
-        logger.error(
-            f"pg_dump {local_major} is older than server {server_major}, and the fallback "
-            f"{CONTAINER_PG_DUMP.name} (needs podman) is not available"
-        )
-        sys.exit(2)
-
-    container_major = pg_dump_major([str(CONTAINER_PG_DUMP)])
-    if container_major is None or container_major < server_major:
-        logger.error(f"{CONTAINER_PG_DUMP.name} gives pg_dump {container_major}, older than server {server_major}")
-        sys.exit(2)
-    PG_DUMP = [str(CONTAINER_PG_DUMP)]
-    logger.info(
-        f"Local pg_dump {local_major} is older than server {server_major}: "
-        f"using {CONTAINER_PG_DUMP.name} (pg_dump {container_major})"
-    )
 
 
 def generate_unique_path(base: str, ext: str) -> Path:

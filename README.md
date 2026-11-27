@@ -35,6 +35,13 @@ To restore a backup into a running PostgreSQL instance:
 pg_restore -U <user> -d <database> calendar_db-v18.4-<date>.tar
 ```
 
+If the local `pg_restore` is older than the `pg_dump` that wrote the archive, use the
+container instead (see [PostgreSQL client versions](#postgresql-client-versions)):
+
+```bash
+./pg-container.sh pg_restore -h <server> -U <user> -d <database> calendar_db-v19.0-<date>.tar
+```
+
 ## Schema
 
 `calendar_fresh_db-create.sql` is the schema-only DDL, kept in sync with the dump that
@@ -64,6 +71,7 @@ tables and columns at run time.
 ```bash
 ./validate-backup.py calendar_db-v18.4-2026-09-20.tar             # newest older backup alongside is the comparison
 ./validate-backup.py calendar_db-v18.4-2026-09-20.tar --live <server>   # also compare row counts with the running database
+./validate-backup.py calendar_db-v18.4-2026-09-20.tar --restore-test localhost   # also restore into a temporary database
 ```
 
 It reads the archive with `pg_restore` only (no database, password or temp database needed) and checks:
@@ -72,9 +80,25 @@ It reads the archive with `pg_restore` only (no database, password or temp datab
 - the schema inside the backup matches `calendar_fresh_db-create.sql`
 - every table has a data section, and no table has gone empty or shrunk more than `--max-drop` (default 10%, tables under `--min-rows` = 100 are only checked for emptying) compared with the previous backup
 - with `--live`, row counts against the running database (small differences are warnings, since data changes after a backup)
+- with `--restore-test SERVER`, restores into a temporary database on that server, checks restored row counts against the archive, then drops it
 
 Exit status is 0 on pass (warnings allowed), 1 on failure, 2 on a usage or environment problem.
 Validation failing on schema means `calendar_fresh_db-create.sql` or the backup is out of date; regenerate the schema file (see above).
+
+## PostgreSQL client versions
+
+`pg_dump` refuses to dump a server newer than itself, and `pg_restore` cannot read an
+archive written by a newer `pg_dump`. Arch's `postgresql` package lags major releases, so
+the scripts pick their tools through `pgtools.py`:
+
+- `pg_dump` (`run-backup.py`): the local one if its major version is at least the
+  server's, otherwise `pg-container.sh` with `docker.io/library/postgres:<server major>`
+- `pg_restore` (`validate-backup.py`, `run-restore.py`): the local one if it can read the
+  archive, otherwise `pg-container.sh` with `docker.io/library/postgres:latest`
+
+`pg-container.sh` needs podman; it mounts `~/.pgpass` and any files named in its arguments
+read-only. Set `PG_DUMP` / `PG_RESTORE` to force a specific command, or `PG_IMAGE` to pick
+the fallback image. Once Arch ships the new major version, the local tools are used again.
 
 ## Related Projects
 
