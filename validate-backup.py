@@ -317,9 +317,13 @@ def live_counts(
 # kind). kind "zero": anything but 0 is a warning; "info": the value is reported.
 INTEGRITY_CHECKS: dict[str, list[tuple[str, tuple[str, ...], str, str]]] = {
     "finance_db": [
-        ("orphaned transaction categories", ("t_transaction_categories", "t_transaction"),
+        ("orphaned transaction categories (missing transaction)", ("t_transaction_categories", "t_transaction"),
          "SELECT count(*) FROM t_transaction_categories tc "
          "LEFT JOIN t_transaction t ON tc.transaction_id = t.transaction_id WHERE t.transaction_id IS NULL",
+         "zero"),
+        ("orphaned transaction categories (missing category)", ("t_transaction_categories", "t_category"),
+         "SELECT count(*) FROM t_transaction_categories tc "
+         "LEFT JOIN t_category c ON tc.category_id = c.category_id WHERE c.category_id IS NULL",
          "zero"),
         ("orphaned receipt images", ("t_receipt_image", "t_transaction"),
          "SELECT count(*) FROM t_receipt_image r "
@@ -350,6 +354,12 @@ def restore_test(
     temp_db = f"{db}_restore_test_{datetime.now():%Y%m%d_%H%M%S}"
     report.info(f"restore test: {path.name} -> {temp_db} on {server}:{port}")
     try:
+        major = pgtools.server_major(server, port, user, "postgres")
+        restore_cmd = pgtools.pg_restore_for(path, report.logger, TIMEOUT, server_major=major)
+    except pgtools.ToolError as exc:
+        report.error(f"restore test: no pg_restore that can restore into {server}: {exc}")
+        return
+    try:
         psql_value(server, port, user, "postgres", f'CREATE DATABASE "{temp_db}"')
     except RuntimeError as exc:
         report.error(f"restore test: cannot create {temp_db}: {exc}")
@@ -357,7 +367,7 @@ def restore_test(
     try:
         try:
             result = subprocess.run(
-                [*PG_RESTORE, "-h", server, "-p", str(port), "-U", user, "-d", temp_db,
+                [*restore_cmd, "-h", server, "-p", str(port), "-U", user, "-d", temp_db,
                  "--no-owner", "--no-privileges", str(path)],
                 capture_output=True, text=True, timeout=TIMEOUT, env=pgtools.env_for(server, port, user, temp_db),
             )
